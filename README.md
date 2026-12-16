@@ -2,12 +2,12 @@
 
 # 💳 routerai-usage
 
-**Live RouterAI balance and token usage widget for the OpenCode v2 terminal UI.**
+**Live RouterAI balance and token usage for the OpenCode v2 terminal UI and OpenCode Desktop.**
 
-[![OpenCode v2](https://img.shields.io/badge/OpenCode-v2.x-1f6feb.svg)](https://opencode.ai/docs/build/plugins/cli)
+[![OpenCode v2](https://img.shields.io/badge/OpenCode-v2.x-1f6feb.svg)](https://opencode.ai/docs/build/plugins)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![TypeScript](https://img.shields.io/badge/TypeScript-SolidJS-3178c6.svg)](https://www.typescriptlang.org/)
-[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20WSL-lightgrey.svg)](#-requirements)
+[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey.svg)](#-requirements)
 
 `routerai ⇡ 162 ⇣ 23 ⇄ 5.6k · ctx 1% · ₽ 563.04 · −0.0065`
 
@@ -15,10 +15,9 @@
 
 ---
 
-`routerai-usage` is a small TUI-only plugin for **OpenCode v2**. It puts a live
-status line into the composer footer so you can see, without leaving the
-terminal, how much the current session is costing and how much credit is left
-on your RouterAI account.
+`routerai-usage` is a plugin for **OpenCode v2** that shows how much the current
+session is costing and how much credit is left on your RouterAI account — in the
+terminal, in the desktop app, or both.
 
 - `routerai` — the provider whose balance is displayed
 - `⇡` — uncached input tokens of the session
@@ -35,6 +34,9 @@ spent instead of an estimate — see [How it works](#-how-it-works).
 
 ## ✨ Features
 
+- **Two interfaces, one source of truth.** The terminal and the desktop app read
+  the same snapshot through the plugin's own RPC, so balance, spend and tokens
+  always agree.
 - **Live balance** polled from the RouterAI `credits` endpoint, fast while a
   session is running, slow when idle.
 - **Real spend**, not a guess: charges are measured as balance deltas and
@@ -45,12 +47,13 @@ spent instead of an estimate — see [How it works](#-how-it-works).
   context window.
 - **Details dialog** at `/balance` with monthly and lifetime usage from
   `/api/v1/key`.
+- **Composer pill** in the desktop app that opens the same details on click.
 - **Zero configuration** for the common case: the plugin finds the provider and
   API key in your existing `opencode.jsonc`.
-- **TUI-only**, so it keeps working when the client is connected to a remote
-  OpenCode server.
-- **Graceful failure**: a missing key or a network error becomes a red label in
-  the footer, never a broken TUI.
+- **The API key never leaves the server**: the desktop window only receives
+  numbers, never credentials.
+- **Graceful failure**: a missing key or a network error becomes a red label,
+  never a broken UI.
 
 ---
 
@@ -63,9 +66,14 @@ spent instead of an estimate — see [How it works](#-how-it-works).
 | RouterAI API key | Via `ROUTERAI_API_KEY` or the provider config |
 | Terminal with Unicode | For `⇡ ⇣ ⇄ ₽` glyphs (any modern terminal works) |
 
-No build step and no npm install are required: OpenCode reads the `.tsx`
-entrypoint directly and provides `@opencode/plugin/tui`, `solid-js` and the
+The terminal and RPC parts need no build step: OpenCode reads the `.tsx` and
+`.ts` entrypoints directly and provides `@opencode/plugin`, `solid-js` and the
 OpenTUI runtime itself.
+
+The desktop part is a prebuilt CommonJS bundle (`dist/gui-experimental.cjs`),
+which ships in this repository, so **no npm install is needed** for normal use.
+Rebuilding is only necessary when you change `gui.tsx` — see
+[Development](#-development).
 
 ---
 
@@ -85,28 +93,31 @@ Verify the layout:
 
 ```bash
 ls ~/.config/opencode/plugins/routerai-usage
-# README.md  tui.tsx
+# README.md  LICENSE  server.ts  rpc.ts  tui.tsx  gui.tsx  dist  ...
 ```
 
-### 2. Register it as a TUI plugin
+That is all the installation there is: OpenCode discovers plugin directories
+under `~/.config/opencode/plugins/` on its own, and one directory carries all
+three parts — server, terminal UI and desktop UI.
 
-Create or extend `~/.config/opencode/cli.json`:
+> **Upgrading from the TUI-only version**
+> The old release was registered in `cli.json`. That entry is no longer needed
+> and can be removed: the terminal part now ships with the server part of the
+> same package, so OpenCode loads it automatically.
+>
+> ```json title="~/.config/opencode/cli.json"
+> {
+>   "$schema": "https://opencode.ai/v2/cli.json"
+> }
+> ```
+>
+> Keeping both may register the terminal widget twice.
 
-```json
-{
-  "$schema": "https://opencode.ai/v2/cli.json",
-  "plugins": ["./plugins/routerai-usage"]
-}
-```
+### 2. Add the RouterAI provider
 
-> **Why `cli.json` and not `opencode.jsonc`?**
-> This plugin only touches the terminal UI. TUI plugins are configured in
-> `cli.json` so they stay active even when the CLI is attached to a remote
-> OpenCode server.
-
-### 3. Add the RouterAI provider
-
-In `~/.config/opencode/opencode.jsonc`:
+Copy the `providers` block from
+[`opencode.example.jsonc`](opencode.example.jsonc) into
+`~/.config/opencode/opencode.jsonc`:
 
 ```jsonc
 {
@@ -138,7 +149,7 @@ In `~/.config/opencode/opencode.jsonc`:
 }
 ```
 
-### 4. Export your API key
+### 3. Export your API key
 
 ```bash
 echo 'export ROUTERAI_API_KEY="sk-..."' >> ~/.bashrc   # or ~/.zshrc
@@ -156,19 +167,22 @@ Keeping the key in the environment is the recommended setup: the plugin reads
 provider settings through the API, so an unexpanded `{env:...}` placeholder can
 come back literally and produce a `401`.
 
-### 5. Restart the TUI
+The key is read by the **server** part only. The desktop window receives
+balances and token counts over RPC, never the key.
+
+### 4. Start OpenCode
 
 ```bash
 opencode --version   # 2.x
-opencode
+opencode             # terminal
 ```
 
-The first load of a brand-new plugin needs a fresh TUI process. Afterwards,
-config edits are picked up with `/reload`.
+or launch **OpenCode Desktop**. Either one works on its own; you do not need one
+to run the other.
 
 ---
 
-## 🛠️ Usage
+## 🖥️ Terminal UI
 
 | Action | Result |
 | :--- | :--- |
@@ -183,9 +197,41 @@ since the TUI started, plus the full token breakdown and the context gauge.
 
 ---
 
+## 🪟 Desktop
+
+The desktop app gets the same numbers through four contributions:
+
+| Where | What |
+| :--- | :--- |
+| **Pill above the composer** | `₽ 326.14 · −0.12 · ctx 3%`; click for details and **Refresh** |
+| **Side panel** | A **RouterAI** tab, from the panel **+** menu |
+| **Command palette** | *RouterAI: balance and usage*, *RouterAI: refresh balance* |
+| **Slash commands** | `/routerai` (details), `/balance` (refresh) |
+| **Settings** | **Settings → Extended → RouterAI**: provider, balance, pill toggles, refresh |
+
+The pill shows the balance first, then this session's spend (if enabled) and the
+context fill (if enabled). Both extras can be switched off in the plugin
+settings and are stored per user, not per session.
+
+**Settings → Extensions → Plugins** lists the plugin with a switch that turns
+only its desktop UI off. Reload recovers it after a failure.
+
+> **First launch after cloning**
+> If the desktop app was already running when you installed the plugin, restart
+> the background service once so it notices the new `./gui-experimental` part:
+>
+> ```bash
+> opencode service restart
+> ```
+>
+> Later rebuilds of `dist/gui-experimental.cjs` are picked up automatically.
+
+---
+
 ## ⚙️ Configuration
 
-All options are optional and live in the object form of the plugin entry:
+All options are optional. They can be set in the plugin entry, which works both
+for the TUI and the desktop part:
 
 ```json
 {
@@ -193,12 +239,9 @@ All options are optional and live in the object form of the plugin entry:
     {
       "package": "./plugins/routerai-usage",
       "options": {
-        "placement": "app",
+        "provider": "routerai",
         "pollMs": 5000,
-        "pollIdleMs": 60000,
-        "showSpend": true,
-        "showContext": true,
-        "sidebar": false
+        "pollIdleMs": 60000
       }
     }
   ]
@@ -207,12 +250,23 @@ All options are optional and live in the object form of the plugin entry:
 
 | Option | Default | Description |
 | :--- | :--- | :--- |
-| `placement` | `"footer"` | `"footer"` appends to the composer footer; `"app"` renders a separate line under the composer |
+| `provider` | auto-detected | Provider id, when RouterAI is not named `routerai` |
+| `baseURL` | provider `settings.baseURL` | API origin, when the provider points elsewhere |
 | `pollMs` | `5000` | Balance polling period while a session is executing |
 | `pollIdleMs` | `60000` | Balance polling period while idle |
+
+The terminal-only options live in the same entry, but the widget is discovered
+automatically, so set them by adding it to `plugins` with the options object:
+
+| Option | Default | Description |
+| :--- | :--- | :--- |
+| `placement` | `"footer"` | `"footer"` appends to the composer footer; `"app"` renders a separate line under the composer |
 | `showSpend` | `true` | Show `−₽` spend for the current session |
 | `showContext` | `true` | Show the `ctx` percentage |
 | `sidebar` | `false` | Duplicate the line in the sidebar |
+
+In the desktop app, the pill's spend and context extras are toggles on the
+plugin's settings page.
 
 The balance is also refreshed right after a turn finishes
 (`session.execution.succeeded` / `failed`, `session.usage.updated`) with a
@@ -238,6 +292,26 @@ charges as balance deltas**:
 3. If no session is running, attribute the delta to the last active session
    for a 20 s grace window — RouterAI bills slightly after the response.
 
+Splitting the plugin into parts is what makes the two interfaces agree:
+
+```text
+            ┌──────────────────────────────────────┐
+            │  server.ts  (OpenCode server)        │
+            │  · owns the API key                  │
+            │  · polls /credits and /key           │
+            │  · tracks spend per session          │
+            └───────────────┬──────────────────────┘
+                            │ RPC `routerai-usage`
+                            │ snapshot · refresh · event `updated`
+              ┌─────────────┴─────────────┐
+              │                           │
+      ┌───────▼────────┐         ┌────────▼─────────┐
+      │  tui.tsx       │         │  gui.tsx         │
+      │  footer line,  │         │  pill, panel,    │
+      │  /balance      │         │  palette, settings│
+      └────────────────┘         └──────────────────┘
+```
+
 Data sources:
 
 | Endpoint | Used for |
@@ -258,20 +332,62 @@ attributed to a session unless one was executing at that moment.
 opencode-routerai-usage/
 ├── README.md                # this file
 ├── LICENSE                  # MIT
-├── tui.tsx                  # the whole plugin
-├── cli.example.json         # cli.json snippet that registers the plugin
+├── package.json             # parts and their entrypoints
+├── server.ts                # server part: RouterAI calls, balance tracker
+├── rpc.ts                   # the RPC contract shared by the clients
+├── tui.tsx                  # terminal UI: footer line, dialog, commands
+├── gui.tsx                  # desktop UI source (pill, panel, settings)
+├── dist/
+│   └── gui-experimental.cjs # prebuilt desktop bundle (checked in)
+├── vite.config.ts           # builds gui.tsx into dist/
+├── tsconfig.json            # types for server, rpc and desktop
+├── tsconfig.tui.json        # types for the terminal part
 ├── opencode.example.jsonc   # RouterAI provider snippet
-└── .gitignore
+└── cli.example.json         # empty cli.json (see the upgrade note)
 ```
 
-The plugin is a single file exporting `Plugin.define({ id: "routerai.usage" })`
-with a `setup()` that returns a cleanup function. It registers:
+The package exposes its parts through `exports`:
 
-- `context.ui.slot()` contributions for `prompt.footer.status`, `app` and
-  optionally `sidebar.content`;
-- `context.keymap.layer()` commands for the palette and slash commands;
-- `context.data.on()` subscriptions for session lifecycle events;
-- one polling timer that is cleared on dispose.
+| Export | Part |
+| :--- | :--- |
+| `.` | `server.ts` |
+| `./tui` | `tui.tsx` |
+| `./rpc` | `rpc.ts` |
+| `./gui-experimental` | `dist/gui-experimental.cjs` |
+
+OpenCode loads each part on its own: the server and terminal parts from source,
+the desktop part from the bundle. That is why the terminal widget keeps working
+when the CLI is attached to a remote server, while the desktop part only runs in
+the app's own server.
+
+---
+
+## 🛠️ Development
+
+```bash
+git clone https://github.com/bret99/opencode-routerai-usage.git
+cd opencode-routerai-usage
+npm install
+
+npm run typecheck   # server, rpc and both UIs
+npm run build       # rebuild dist/gui-experimental.cjs
+npm run dev         # same, in watch mode
+```
+
+To develop against a live OpenCode, link the checkout into your config:
+
+```bash
+ln -s "$PWD" ~/.config/opencode/plugins/routerai-usage
+```
+
+The server and terminal parts reload on save with `/reload`; the desktop part
+reloads on each rebuild of the bundle.
+
+A quick check that a freshly built bundle is well-formed:
+
+```bash
+node -e "const d=require('./dist/gui-experimental.cjs').default; console.log(Object.keys(d), typeof d.setup)"
+```
 
 ---
 
@@ -279,35 +395,41 @@ with a `setup()` that returns a cleanup function. It registers:
 
 **No line in the footer**
 
-- Check that `cli.json` lists the plugin and the path is relative to the config
-  directory.
+- Check that the directory is at `~/.config/opencode/plugins/routerai-usage`.
 - Inspect the log:
 
   ```bash
-  grep "plugin operation failed" ~/.local/share/opencode/log/opencode.log | tail -5
+  grep -i "routerai" ~/.local/share/opencode/log/opencode.log | tail -5
   ```
 
-  `stage=read` means a syntax or import problem; `stage=setup` means a runtime
-  error inside `setup()`.
+**Nothing appears in the desktop app**
+
+- **Settings → Extensions → Plugins** should list `routerai-usage` with its
+  switch on.
+- Restart the service once after a fresh install:
+
+  ```bash
+  opencode service restart
+  ```
 
 **`API key not found` or `unauthorized (401)`**
 
-- `echo $ROUTERAI_API_KEY` must be non-empty in the terminal that launched
+- `echo $ROUTERAI_API_KEY` must be non-empty in the environment that launched
   OpenCode.
 - A key belonging to another account will be rejected.
+- Restart the service after changing the key or the provider block.
 
 **Balance does not move**
 
 - Idle polling is once a minute by default. Force a refresh with `ctrl+p` →
-  *RouterAI: refresh balance*.
-- If the provider was added after the TUI started, press `/reload`.
+  *RouterAI: refresh balance*, the pill's **Refresh** button, or `/balance`.
 
 **Footer line looks garbled**
 
 - Use `"placement": "app"` to render the line below the composer instead of
   inside the footer, where other status items compete for width.
 
-**After editing `tui.tsx`**
+**After editing `tui.tsx` or `server.ts`**
 
 ```bash
 /reload              # inside the TUI
@@ -318,16 +440,11 @@ opencode service restart   # if the change is not picked up
 
 ## 🤝 Contributing
 
-Issues and pull requests are welcome. Please keep the plugin dependency-free
-(only OpenCode-provided imports), and test the change in a real TUI session
-before opening a PR.
+Issues and pull requests are welcome. Please keep the terminal and server parts
+dependency-free (only OpenCode-provided imports), and test the change in a real
+session before opening a PR.
 
-```bash
-git clone https://github.com/bret99/opencode-routerai-usage.git
-cd opencode-routerai-usage
-# symlink into your config for live reload while developing
-ln -s "$PWD" ~/.config/opencode/plugins/routerai-usage
-```
+Never commit an API key. The examples use `{env:ROUTERAI_API_KEY}` on purpose.
 
 ---
 
@@ -357,7 +474,6 @@ This project is licensed under the MIT License — see the
 
 <div align="center">
 
-Made for the [OpenCode](https://opencode.ai) terminal and
-[RouterAI](https://routerai.ru) users.
+Made for [OpenCode](https://opencode.ai) desktop and terminal users.
 
 </div>

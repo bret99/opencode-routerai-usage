@@ -1,7 +1,15 @@
-# RouterAI provider + TUI plugin configuration for OpenCode v2.
-#
-# Copy the "providers" block into ~/.config/opencode/opencode.jsonc and put
-# your key into the ROUTERAI_API_KEY environment variable.
+// RouterAI provider configuration for OpenCode v2.
+//
+// Copy the "providers" block into ~/.config/opencode/opencode.jsonc and put
+// your key into the ROUTERAI_API_KEY environment variable.
+//
+// The plugin itself needs no entry here: OpenCode discovers plugin directories
+// under ~/.config/opencode/plugins/ automatically. Add one only when you want
+// to pass plugin options, for example:
+//
+//   "plugins": [{ "package": "./plugins/routerai-usage", "options": { "pollMs": 5000 } }],
+//
+// Never commit a real key: keep it in the environment.
 
 {
   "$schema": "https://opencode.ai/config.json",

@@ -1,0 +1,47 @@
+{
+  "name": "opencode-routerai-usage",
+  "version": "0.2.0",
+  "description": "Live RouterAI balance and token usage for the OpenCode terminal UI and OpenCode Desktop",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./server.ts",
+    "./tui": "./tui.tsx",
+    "./rpc": "./rpc.ts",
+    "./gui-experimental": "./dist/gui-experimental.cjs"
+  },
+  "files": [
+    "server.ts",
+    "tui.tsx",
+    "rpc.ts",
+    "gui.tsx",
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite build --watch",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.tui.json"
+  },
+  "dependencies": {
+    "@opencode/plugin": "^2.5.1"
+  },
+  "devDependencies": {
+    "@opencode/theme": "^2.5.1",
+    "@opentui/core": ">=0.8.0",
+    "@opentui/solid": ">=0.8.0",
+    "@types/node": "^24.10.1",
+    "solid-js": "^1.9.21",
+    "typescript": "^5.9.3",
+    "vite": "^7.0.0",
+    "vite-plugin-solid": "^2.11.17"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "routerai",
+    "balance",
+    "usage"
+  ]
+}

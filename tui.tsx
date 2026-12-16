@@ -1,35 +1,24 @@
 import { Plugin } from "@opencode/plugin/tui"
+import type { RGBA } from "@opentui/core"
 import { For, Show, createSignal } from "solid-js"
+import { EMPTY_SNAPSHOT, RouterAIUsage, type Snapshot } from "./rpc.js"
 
 /**
- * RouterAI usage / balance widget for OpenCode v2.
+ * RouterAI usage / balance widget for OpenCode.
  *
  * Live footer line:
- *   routerai · ⇡ 43.7k ⇣ 618k ⇄ 529.8M · ctx 26% · ₽ 574.25 · −0.42
+ *   routerai ⇡ 43.7k ⇣ 618k ⇄ 529.8M · ctx 26% · ₽ 574.25 · −0.42
  *
- * Balance comes from GET /api/v1/credits, spend is derived from balance
- * deltas and attributed to the running session.
+ * The numbers come from the plugin's own server part through the
+ * `routerai-usage` RPC, so the terminal and the desktop app show the same
+ * balance, the same per-session spend and the same token counts.
  */
-
-const CREDITS_PATH = "/credits"
-const KEY_PATH = "/key"
-
-// RouterAI settles a request a moment after the response, often once the
-// session already went idle, so the last active session keeps a grace window.
-const GRACE_MS = 20_000
 
 type Usage = {
   input: number
   output: number
   reasoning: number
   cache: { read: number; write: number }
-}
-
-type KeyInfo = {
-  usage?: number
-  usage_monthly?: number
-  limit?: number
-  name?: string
 }
 
 function emptyUsage(): Usage {
@@ -44,9 +33,8 @@ function formatTokens(n: number): string {
 }
 
 function formatMoney(n: number | undefined): string {
-  if (n === undefined || !Number.isFinite(n)) return "—"
+  if (n === undefined || !Number.isFinite(n) || n < 0) return "—"
   const abs = Math.abs(n)
-  if (abs >= 100) return n.toFixed(2)
   if (abs >= 1) return n.toFixed(2)
   if (abs >= 0.01) return n.toFixed(3)
   return n.toFixed(4)
@@ -54,36 +42,6 @@ function formatMoney(n: number | undefined): string {
 
 function usageTotal(usage: Usage): number {
   return usage.input + usage.output + usage.reasoning + usage.cache.read + usage.cache.write
-}
-
-function readRouteraiConfig(entries: unknown[]): { apiKey?: string; baseURL?: string } {
-  for (const entry of entries ?? []) {
-    const info = (entry as any)?.info
-    if (!info || typeof info !== "object") continue
-    const groups = [info.provider, info.providers]
-    for (const group of groups) {
-      if (!group || typeof group !== "object") continue
-      for (const [id, value] of Object.entries(group as Record<string, any>)) {
-        const settings = { ...(value?.options ?? {}), ...(value?.settings ?? {}) }
-        const baseURL = typeof settings.baseURL === "string" ? settings.baseURL : undefined
-        const looksRouterai = id === "routerai" || (baseURL ? /routerai\.(ru|com)/i.test(baseURL) : false)
-        if (!looksRouterai) continue
-        const apiKey = typeof settings.apiKey === "string" && settings.apiKey.trim() ? settings.apiKey.trim() : undefined
-        return { apiKey, baseURL: baseURL ?? "https://routerai.ru/api/v1" }
-      }
-    }
-  }
-  return {}
-}
-
-function originOf(baseURL: string | undefined): string {
-  const fallback = "https://routerai.ru"
-  if (!baseURL) return fallback
-  try {
-    return new URL(baseURL).origin
-  } catch {
-    return fallback
-  }
 }
 
 export default Plugin.define({
@@ -106,38 +64,38 @@ export default Plugin.define({
     const colorSuccess = () => theme.text.feedback.success.base
     const colorPrimary = () => theme.text.action.primary.base
 
-    // ---------------------------------------------------------------- config
-
-    let baseURL = "https://routerai.ru"
-    let apiKey: string | undefined = process.env.ROUTERAI_API_KEY?.trim() || undefined
-
-    const loadCredentials = async () => {
-      if (apiKey && baseURL) return
-      try {
-        const entries = await context.client.config.get()
-        const found = readRouteraiConfig(entries as unknown[])
-        if (found.apiKey) apiKey = found.apiKey
-        baseURL = originOf(found.baseURL) ?? baseURL
-      } catch {
-        // keep whatever we already have
-      }    }
-    await loadCredentials()
-
     // ----------------------------------------------------------------- state
 
-    const [balance, setBalance] = createSignal<number | undefined>(undefined)
-    const [creditsError, setCreditsError] = createSignal<string | undefined>(undefined)
-    const [updatedAt, setUpdatedAt] = createSignal<number | undefined>(undefined)
-    const [keyInfo, setKeyInfo] = createSignal<KeyInfo | undefined>(undefined)
-    const [spent, setSpent] = createSignal(0)
-    const [lastCharge, setLastCharge] = createSignal<number | undefined>(undefined)
+    const [snapshot, setSnapshot] = createSignal<Snapshot>(EMPTY_SNAPSHOT)
+    const rpc = () => context.client.rpc(RouterAIUsage)
 
-    const sessionSpend = new Map<string, number>()
-    const [sessionSpendTick, setSessionSpendTick] = createSignal(0)
-    const bumpSessionSpend = () => setSessionSpendTick((n) => n + 1)
+    const load = async () => {
+      try {
+        setSnapshot((await rpc().snapshot({})) as Snapshot)
+      } catch {
+        // The server part is loading or the server restarted; the next tick retries.
+      }
+    }
 
-    // Which session is currently burning credits. Balance deltas are attached to it.
-    let recentSession: { id: string; at: number } | undefined
+    const refresh = async () => {
+      try {
+        setSnapshot((await rpc().refresh({})) as Snapshot)
+      } catch (error) {
+        setSnapshot((current) => ({
+          ...current,
+          error: error instanceof Error ? error.message : String(error),
+        }))
+      }
+    }
+
+    // --------------------------------------------------------------- events
+
+    const stops: Array<() => void> = []
+
+    const offUpdated = rpc().events.on("updated", (event) => {
+      setSnapshot(event.data as Snapshot)
+    })
+    stops.push(() => offUpdated())
 
     const currentSessionID = (): string | undefined => {
       const route = context.ui.router.current()
@@ -150,113 +108,18 @@ export default Plugin.define({
       return undefined
     }
 
-    // Balance deltas can only be attributed when a single session is spending.
-    const soleRunningSession = (): string | undefined => {
-      const running = (context.data.session.list() ?? []).filter((s) => context.data.session.status(s.id) === "running")
-      if (running.length === 1) return running[0].id
-      return undefined
-    }
-
-    // RouterAI bills shortly after the response, often when the session already
-    // went idle, so the last active session keeps a short grace window.
-    const noteActive = (id: unknown) => {
-      if (typeof id === "string") recentSession = { id, at: Date.now() }
-    }
-
-    const attributableSession = (): string | undefined => {
-      const running = runningSession()
-      if (running) return running
-      const sole = soleRunningSession()
-      if (sole) return sole
-      if (recentSession && Date.now() - recentSession.at < GRACE_MS) return recentSession.id
-      return undefined
-    }
-
-    // ---------------------------------------------------------------- fetch
-
-    let inFlight = false
-    let lastBalance: number | undefined
-
-    const refresh = async (options?: { force?: boolean }) => {
-      if (inFlight && !options?.force) return
-      if (!apiKey) {
-        await loadCredentials()
-        if (!apiKey) {
-          setCreditsError("API key not found")
-          return
-        }
-      }
-      inFlight = true
-      try {
-        const response = await fetch(`${baseURL}/api/v1${CREDITS_PATH}`, {
-          headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
-        })
-        if (!response.ok) {
-          setCreditsError(response.status === 401 ? "unauthorized (401)" : `HTTP ${response.status}`)
-          return
-        }
-        const payload = (await response.json()) as { data?: { credits?: number } }
-        const credits = payload?.data?.credits
-        if (typeof credits !== "number" || !Number.isFinite(credits)) {
-          setCreditsError("bad response")
-          return
-        }
-
-        const previous = lastBalance
-        if (previous !== undefined) {
-          const delta = previous - credits
-          if (delta > 0) {
-            setSpent((value) => value + delta)
-            setLastCharge(delta)
-            const target = attributableSession()
-            if (target) sessionSpend.set(target, (sessionSpend.get(target) ?? 0) + delta)
-            bumpSessionSpend()
-          }
-        }
-
-        lastBalance = credits
-        setBalance(credits)
-        setCreditsError(undefined)
-        setUpdatedAt(Date.now())
-      } catch (error) {
-        setCreditsError(error instanceof Error ? error.message : String(error))
-      } finally {
-        inFlight = false
-      }
-    }
-
-    const refreshKey = async () => {
-      if (!apiKey) return
-      try {
-        const response = await fetch(`${baseURL}/api/v1${KEY_PATH}`, {
-          headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
-        })
-        if (!response.ok) return
-        const payload = (await response.json()) as { data?: Record<string, unknown> }
-        const data = payload?.data ?? {}
-        setKeyInfo({
-          usage: typeof data.usage === "number" ? data.usage : undefined,
-          usage_monthly: typeof data.usage_monthly === "number" ? data.usage_monthly : undefined,
-          limit: typeof data.limit === "number" ? data.limit : undefined,
-          name: typeof data.name === "string" ? data.name : undefined,
-        })
-      } catch {
-        // ignore, secondary information
-      }
-    }
-
     // ------------------------------------------------------------ poll loop
 
-    let timer: ReturnType<typeof setTimeout> | undefined
-    let disposed = false
+    let pollTimer: ReturnType<typeof setTimeout> | undefined
     let pending: ReturnType<typeof setTimeout> | undefined
+    let disposed = false
 
     const schedule = () => {
       if (disposed) return
-      if (timer) clearTimeout(timer)
+      if (pollTimer) clearTimeout(pollTimer)
       const delay = runningSession() ? pollActive : pollIdle
-      timer = setTimeout(async () => {
-        await refresh()
+      pollTimer = setTimeout(async () => {
+        await load()
         schedule()
       }, delay)
     }
@@ -266,34 +129,19 @@ export default Plugin.define({
       if (pending) clearTimeout(pending)
       pending = setTimeout(() => {
         pending = undefined
-        void refresh()
+        void load()
       }, delay)
     }
 
-    void refresh({ force: true }).then(() => {
-      void refreshKey()
-    })
+    void load()
     schedule()
 
-    // --------------------------------------------------------------- events
-
-    const stopUsage = context.data.on("session.usage.updated", (event) => {
-      noteActive((event as any)?.data?.sessionID)
-      refreshSoon()
-    })
-    const stopRunning = context.data.on("session.execution.started", (event) => {
-      noteActive((event as any)?.data?.sessionID)
-      schedule()
-    })
-    const stopDone = context.data.on("session.execution.succeeded", (event) => {
-      noteActive((event as any)?.data?.sessionID)
-      refreshSoon(2_500)
-    })
-    const stopFailed = context.data.on("session.execution.failed", (event) => {
-      noteActive((event as any)?.data?.sessionID)
-      refreshSoon(2_500)
-    })
+    const stopUsage = context.data.on("session.usage.updated", () => refreshSoon())
+    const stopRunning = context.data.on("session.execution.started", () => schedule())
+    const stopDone = context.data.on("session.execution.succeeded", () => refreshSoon(2_500))
+    const stopFailed = context.data.on("session.execution.failed", () => refreshSoon(2_500))
     const stopIdle = context.data.on("session.idle", () => schedule())
+    stops.push(stopUsage, stopRunning, stopDone, stopFailed, stopIdle)
 
     // -------------------------------------------------------- model context
 
@@ -331,7 +179,10 @@ export default Plugin.define({
       const usage = message.tokens as Usage
       const used = usageTotal(usage)
       if (used <= 0) return undefined
-      const limit = contextLimitFor(message.model?.providerID ?? (message as any).providerID, message.model?.id ?? (message as any).modelID)
+      const limit = contextLimitFor(
+        message.model?.providerID ?? (message as any).providerID,
+        message.model?.id ?? (message as any).modelID,
+      )
       if (!limit) return { used }
       return { used, limit, percent: Math.round((used / limit) * 100) }
     }
@@ -349,6 +200,11 @@ export default Plugin.define({
       }
     }
 
+    const sessionSpend = (sessionID: string | undefined): number => {
+      if (!sessionID) return 0
+      return snapshot().sessions[sessionID] ?? 0
+    }
+
     const contextColor = (percent?: number) => {
       if (percent === undefined) return colorMuted()
       if (percent < 60) return colorSuccess()
@@ -358,7 +214,7 @@ export default Plugin.define({
 
     // -------------------------------------------------------------- display
 
-    type Segment = { text: string; color: () => string }
+    type Segment = { text: string; color: () => RGBA }
 
     // A single `<text>` node holds the whole line; colored parts are `<span>`
     // children. Several sibling `<text>` nodes get shrunk independently by the
@@ -366,10 +222,7 @@ export default Plugin.define({
     const Line = (props: { sessionID?: string; padded?: boolean }) => {
       const tokens = () => sessionTokens(props.sessionID)
       const ctx = () => (showContext ? contextUsage(props.sessionID) : undefined)
-      const spend = () => {
-        sessionSpendTick()
-        return props.sessionID ? (sessionSpend.get(props.sessionID) ?? 0) : 0
-      }
+      const current = () => snapshot()
 
       const segments = (): Segment[] => {
         const out: Segment[] = [
@@ -380,9 +233,10 @@ export default Plugin.define({
         if (tokens().cache.read > 0) out.push({ text: `⇄ ${formatTokens(tokens().cache.read)} `, color: colorText })
         if (ctx()?.percent !== undefined) out.push({ text: `· ctx ${ctx()?.percent}%`, color: () => contextColor(ctx()?.percent) })
         out.push({ text: " · ₽ ", color: colorMuted })
-        if (creditsError()) out.push({ text: creditsError()!, color: colorError })
-        else out.push({ text: formatMoney(balance()), color: colorSuccess })
-        if (showSpend && spend() > 0) out.push({ text: ` · −${formatMoney(spend())}`, color: colorWarning })
+        if (current().error) out.push({ text: current().error, color: colorError })
+        else out.push({ text: formatMoney(current().balance), color: colorSuccess })
+        if (showSpend && sessionSpend(props.sessionID) > 0)
+          out.push({ text: ` · −${formatMoney(sessionSpend(props.sessionID))}`, color: colorWarning })
         return out
       }
 
@@ -390,9 +244,7 @@ export default Plugin.define({
         <Show when={props.sessionID}>
           <box flexDirection="row" flexShrink={0} paddingLeft={props.padded ? 1 : 0} paddingRight={props.padded ? 1 : 0}>
             <text flexShrink={0}>
-              <For each={segments()}>
-                {(segment) => <span style={{ fg: segment.color() }}>{segment.text}</span>}
-              </For>
+              <For each={segments()}>{(segment) => <span style={{ fg: segment.color() }}>{segment.text}</span>}</For>
             </text>
           </box>
         </Show>
@@ -434,7 +286,7 @@ export default Plugin.define({
 
     // --------------------------------------------------------------- dialog
 
-    const Row = (props: { label: string; value: string; color?: string }) => (
+    const Row = (props: { label: string; value: string; color?: RGBA }) => (
       <box flexDirection="row" gap={1}>
         <text fg={colorMuted()}>{props.label}</text>
         <text fg={props.color ?? colorText()}>{props.value}</text>
@@ -442,64 +294,66 @@ export default Plugin.define({
     )
 
     const showDetails = async () => {
-      await refresh({ force: true })
-      void refreshKey()
+      await refresh()
       const sessionID = currentSessionID()
 
       context.ui.dialog.set({ size: "medium", centered: true })
       context.ui.dialog.show(() => {
-        // Read inside the render closure so a late balance/key response still
+        // Read inside the render closure so a late balance response still
         // lands in the open dialog.
         const tokens = sessionTokens(sessionID)
         const ctx = contextUsage(sessionID)
-        const info = keyInfo()
-        const spend = sessionID ? (sessionSpend.get(sessionID) ?? 0) : 0
-        const stamp = updatedAt()
+        const current = snapshot()
+        const spend = sessionSpend(sessionID)
         return (
           <box flexDirection="column" gap={0} paddingLeft={1} paddingRight={1}>
             <text fg={colorPrimary()}>RouterAI</text>
-            <text fg={colorMuted()}>{baseURL}</text>
+            <text fg={colorMuted()}>{current.baseURL}</text>
             <box flexDirection="column" paddingTop={1}>
               <Row
-                label="Balance:"
-                value={creditsError() ? creditsError()! : `₽ ${formatMoney(balance())}`}
-                color={creditsError() ? colorError() : colorSuccess()}
+                label="Баланс:"
+                value={current.error ? current.error : `₽ ${formatMoney(current.balance)}`}
+                color={current.error ? colorError() : colorSuccess()}
               />
-              <Show when={info?.usage_monthly !== undefined}>
-                <Row label="This month:" value={`₽ ${formatMoney(info?.usage_monthly)}`} />
+              <Show when={current.keyUsageMonthly >= 0}>
+                <Row label="Расход за месяц:" value={`₽ ${formatMoney(current.keyUsageMonthly)}`} />
               </Show>
-              <Show when={info?.usage !== undefined}>
-                <Row label="Lifetime:" value={`₽ ${formatMoney(info?.usage)}`} />
+              <Show when={current.keyUsage >= 0}>
+                <Row label="Расход всего:" value={`₽ ${formatMoney(current.keyUsage)}`} />
               </Show>
-              <Show when={lastCharge() !== undefined}>
-                <Row label="Last charge:" value={`₽ ${formatMoney(lastCharge())}`} />
+              <Show when={current.lastCharge >= 0}>
+                <Row label="Последнее списание:" value={`₽ ${formatMoney(current.lastCharge)}`} />
               </Show>
               <Show when={spend > 0}>
-                <Row label="This session:" value={`− ₽ ${formatMoney(spend)}`} color={colorWarning()} />
+                <Row label="Эта сессия:" value={`− ₽ ${formatMoney(spend)}`} color={colorWarning()} />
               </Show>
-              <Show when={spent() > 0}>
-                <Row label="Since TUI start:" value={`− ₽ ${formatMoney(spent())}`} color={colorWarning()} />
+              <Show when={current.spentTotal > 0}>
+                <Row label="С запуска TUI:" value={`− ₽ ${formatMoney(current.spentTotal)}`} color={colorWarning()} />
               </Show>
             </box>
             <box flexDirection="column" paddingTop={1}>
-              <Row label="Session tokens:" value=" " />
-              <Row label="  input" value={formatTokens(tokens.input)} />
-              <Row label="  output" value={formatTokens(tokens.output + tokens.reasoning)} />
-              <Row label="  cache read" value={formatTokens(tokens.cache.read)} />
-              <Row label="  cache write" value={formatTokens(tokens.cache.write)} />
+              <Row label="Токены сессии:" value=" " />
+              <Row label="  вход" value={formatTokens(tokens.input)} />
+              <Row label="  выход" value={formatTokens(tokens.output + tokens.reasoning)} />
+              <Row label="  кэш чтение" value={formatTokens(tokens.cache.read)} />
+              <Row label="  кэш запись" value={formatTokens(tokens.cache.write)} />
               <Show when={ctx}>
                 <Row
-                  label="  context"
-                  value={ctx?.percent !== undefined ? `${ctx?.percent}% of ${formatTokens(ctx?.limit ?? 0)}` : formatTokens(ctx?.used ?? 0)}
+                  label="  контекст"
+                  value={
+                    ctx?.percent !== undefined
+                      ? `${ctx?.percent}% из ${formatTokens(ctx?.limit ?? 0)}`
+                      : formatTokens(ctx?.used ?? 0)
+                  }
                   color={contextColor(ctx?.percent)}
                 />
               </Show>
             </box>
             <box flexDirection="column" paddingTop={1}>
-              <Show when={stamp}>
-                <text fg={colorMuted()}>Updated: {new Date(stamp!).toLocaleTimeString()}</text>
+              <Show when={current.updatedAt > 0}>
+                <text fg={colorMuted()}>Обновлено: {new Date(current.updatedAt).toLocaleTimeString()}</text>
               </Show>
-              <text fg={colorMuted()}>Tab/Enter — close</text>
+              <text fg={colorMuted()}>Tab/Enter — закрыть</text>
             </box>
           </box>
         )
@@ -512,7 +366,7 @@ export default Plugin.define({
       commands: [
         {
           id: "routerai.balance",
-          title: "RouterAI: balance and token usage",
+          title: "RouterAI: баланс и расход токенов",
           group: "RouterAI",
           palette: true,
           slash: { name: "balance", aliases: ["routerai", "credits"] },
@@ -520,16 +374,16 @@ export default Plugin.define({
         },
         {
           id: "routerai.refresh",
-          title: "RouterAI: refresh balance",
+          title: "RouterAI: обновить баланс",
           group: "RouterAI",
           palette: true,
           run: async () => {
-            await refresh({ force: true })
-            void refreshKey()
+            await refresh()
+            const current = snapshot()
             context.ui.toast.show({
               title: "RouterAI",
-              message: creditsError() ? `Error: ${creditsError()}` : `Balance: ₽ ${formatMoney(balance())}`,
-              variant: creditsError() ? "error" : "success",
+              message: current.error ? `Ошибка: ${current.error}` : `Баланс: ₽ ${formatMoney(current.balance)}`,
+              variant: current.error ? "error" : "success",
             })
           },
         },
@@ -538,13 +392,9 @@ export default Plugin.define({
 
     return () => {
       disposed = true
-      if (timer) clearTimeout(timer)
+      if (pollTimer) clearTimeout(pollTimer)
       if (pending) clearTimeout(pending)
-      stopUsage()
-      stopRunning()
-      stopDone()
-      stopFailed()
-      stopIdle()
+      for (const stop of stops) stop()
       for (const stop of stopSlots) stop()
     }
   },
