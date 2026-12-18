@@ -1,0 +1,9 @@
+id = "routerai-usage"
+name = "RouterAI"
+version = "0.3.0"
+contract = "1.21"
+description = "RouterAI balance, spend and session tokens in OpenCode Desktop"
+capabilities = ["server-write"]
+
+[[stores]]
+name = "prefs"

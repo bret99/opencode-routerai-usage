@@ -66,14 +66,15 @@ spent instead of an estimate — see [How it works](#-how-it-works).
 | RouterAI API key | Via `ROUTERAI_API_KEY` or the provider config |
 | Terminal with Unicode | For `⇡ ⇣ ⇄ ₽` glyphs (any modern terminal works) |
 
-The terminal and RPC parts need no build step: OpenCode reads the `.tsx` and
-`.ts` entrypoints directly and provides `@opencode/plugin`, `solid-js` and the
-OpenTUI runtime itself.
+No part needs a build step: OpenCode reads the `.ts`/`.tsx` server and terminal
+entrypoints directly and provides `@opencode/plugin`, `solid-js` and the OpenTUI
+runtime itself.
 
-The desktop part is a prebuilt CommonJS bundle (`dist/gui-experimental.cjs`),
-which ships in this repository, so **no npm install is needed** for normal use.
-Rebuilding is only necessary when you change `gui.tsx` — see
-[Development](#-development).
+The desktop part is a Psychoscript plugin (`gui/plugin.toml` + CommonJS
+`gui/init.js`), which OpenCode Desktop (Rune, 2.6+) loads directly, so **no npm
+install and no bundler are needed** for normal use. The older
+`dist/gui-experimental.cjs` Electron bundle is no longer loaded by OpenCode
+2.6.3+ — see [Development](#-development).
 
 ---
 
@@ -93,7 +94,7 @@ Verify the layout:
 
 ```bash
 ls ~/.config/opencode/plugins/routerai-usage
-# README.md  LICENSE  server.ts  rpc.ts  tui.tsx  gui.tsx  dist  ...
+# README.md  LICENSE  server.ts  rpc.ts  tui.tsx  gui  ...
 ```
 
 That is all the installation there is: OpenCode discovers plugin directories
@@ -207,7 +208,7 @@ The desktop app gets the same numbers through four contributions:
 | **Side panel** | A **RouterAI** tab, from the panel **+** menu |
 | **Command palette** | *RouterAI: balance and usage*, *RouterAI: refresh balance* |
 | **Slash commands** | `/routerai` (details), `/balance` (refresh) |
-| **Settings** | **Settings → Extended → RouterAI**: provider, balance, pill toggles, refresh |
+| **Settings** | **Settings → Extensions → Plugins → RouterAI**: provider, balance, pill toggles, refresh |
 
 The pill shows the balance first, then this session's spend (if enabled) and the
 context fill (if enabled). Both extras can be switched off in the plugin
@@ -216,15 +217,20 @@ settings and are stored per user, not per session.
 **Settings → Extensions → Plugins** lists the plugin with a switch that turns
 only its desktop UI off. Reload recovers it after a failure.
 
-> **First launch after cloning**
+> **First launch after cloning or upgrading to 0.3.0**
 > If the desktop app was already running when you installed the plugin, restart
-> the background service once so it notices the new `./gui-experimental` part:
+> the background service once so it notices the new `./gui-experimental`
+> manifest:
 >
 > ```bash
 > opencode service restart
 > ```
 >
-> Later rebuilds of `dist/gui-experimental.cjs` are picked up automatically.
+> Then reload the plugin in **Settings → Extensions → Plugins** (or restart
+> OpenCode Desktop). On first run Desktop asks to enable the plugin and lists
+> the `server-write` capability it needs to call its own server RPC. Later edits
+> under `gui/` are picked up on reload; changed files ask for confirmation
+> again.
 
 ---
 
@@ -306,7 +312,7 @@ Splitting the plugin into parts is what makes the two interfaces agree:
               ┌─────────────┴─────────────┐
               │                           │
       ┌───────▼────────┐         ┌────────▼─────────┐
-      │  tui.tsx       │         │  gui.tsx         │
+      │  tui.tsx       │         │  gui/init.js     │
       │  footer line,  │         │  pill, panel,    │
       │  /balance      │         │  palette, settings│
       └────────────────┘         └──────────────────┘
@@ -336,11 +342,12 @@ opencode-routerai-usage/
 ├── server.ts                # server part: RouterAI calls, balance tracker
 ├── rpc.ts                   # the RPC contract shared by the clients
 ├── tui.tsx                  # terminal UI: footer line, dialog, commands
-├── gui.tsx                  # desktop UI source (pill, panel, settings)
-├── dist/
-│   └── gui-experimental.cjs # prebuilt desktop bundle (checked in)
-├── vite.config.ts           # builds gui.tsx into dist/
-├── tsconfig.json            # types for server, rpc and desktop
+├── gui/
+│   ├── plugin.toml          # desktop plugin manifest (Psychoscript / Rune)
+│   ├── init.js              # desktop UI: pill, panel, dialog, settings
+│   ├── locales/             # en.json, ru.json
+│   └── icons/routerai.svg   # plugin icon
+├── tsconfig.json            # types for server and rpc
 ├── tsconfig.tui.json        # types for the terminal part
 ├── opencode.example.jsonc   # RouterAI provider snippet
 └── cli.example.json         # empty cli.json (see the upgrade note)
@@ -353,12 +360,17 @@ The package exposes its parts through `exports`:
 | `.` | `server.ts` |
 | `./tui` | `tui.tsx` |
 | `./rpc` | `rpc.ts` |
-| `./gui-experimental` | `dist/gui-experimental.cjs` |
+| `./gui-experimental` | `gui/plugin.toml` |
 
 OpenCode loads each part on its own: the server and terminal parts from source,
-the desktop part from the bundle. That is why the terminal widget keeps working
-when the CLI is attached to a remote server, while the desktop part only runs in
-the app's own server.
+the desktop part as a Psychoscript folder. That is why the terminal widget keeps
+working when the CLI is attached to a remote server, while the desktop part only
+runs in the app's own server.
+
+The desktop part declares `capabilities = ["server-write"]` in `gui/plugin.toml`,
+which lets it call the server RPC (`routerai-usage` `snapshot`/`refresh`) and
+subscribe to its `updated` event. It holds no API key and makes no RouterAI
+requests itself.
 
 ---
 
@@ -369,9 +381,14 @@ git clone https://github.com/bret99/opencode-routerai-usage.git
 cd opencode-routerai-usage
 npm install
 
-npm run typecheck   # server, rpc and both UIs
-npm run build       # rebuild dist/gui-experimental.cjs
-npm run dev         # same, in watch mode
+npm run typecheck   # server, rpc and TUI types
+```
+
+The desktop part is plain CommonJS JavaScript (`gui/init.js`) loaded directly by
+OpenCode Desktop — there is nothing to compile. A syntax check is enough:
+
+```bash
+node --check gui/init.js
 ```
 
 To develop against a live OpenCode, link the checkout into your config:
@@ -381,13 +398,9 @@ ln -s "$PWD" ~/.config/opencode/plugins/routerai-usage
 ```
 
 The server and terminal parts reload on save with `/reload`; the desktop part
-reloads on each rebuild of the bundle.
-
-A quick check that a freshly built bundle is well-formed:
-
-```bash
-node -e "const d=require('./dist/gui-experimental.cjs').default; console.log(Object.keys(d), typeof d.setup)"
-```
+reloads from **Settings → Extensions → Plugins** (or with
+`opencode-desktop --plugin-hot` while editing), and saving a file under `gui/`
+asks to re-enable the plugin because its revision changed.
 
 ---
 
